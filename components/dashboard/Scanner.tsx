@@ -187,7 +187,7 @@ export default function Scanner() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyPress={handleKeyPress}
-              placeholder="Enter IP address or domain (e.g., 185.220.101.47)"
+              placeholder="Enter IP, domain, or file hash (MD5/SHA1/SHA256)..."
               className="w-full pl-12 pr-4 py-3 bg-black/20 border border-white/10 rounded-lg font-mono text-white placeholder-slate-500 focus:outline-none focus:border-safe-cyan/50 transition-colors"
               disabled={loading}
             />
