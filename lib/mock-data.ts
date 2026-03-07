@@ -1,17 +1,17 @@
 /**
  * Mock Threat Intelligence Data
  * Multiple mock entries for testing different scenarios
- * Selection based on IP hash for consistent but varied results
+ * Selection based on IOC hash for consistent but varied results
  */
 
-import type { ThreatResult } from "@/types/intel";
+import type { ThreatResult, IOCType } from "@/types/intel";
 
 /**
  * Mock Data 1: HIGH RISK - Malicious Tor Exit Node (85/100)
- * Based on the scan result from the screenshot
  */
 const mockHighRisk: ThreatResult = {
   ip: "",
+  iocType: "ipv4",
   verdict: "MALICIOUS",
   riskScore: 85,
   data: {
@@ -59,14 +59,8 @@ const mockHighRisk: ThreatResult = {
       safe: false,
       checkedUrl: "https://annamariepiratesdm.com",
       matches: [
-        {
-          threatType: "MALWARE",
-          platformType: "ANY_PLATFORM",
-        },
-        {
-          threatType: "SOCIAL_ENGINEERING",
-          platformType: "ANY_PLATFORM",
-        },
+        { threatType: "MALWARE", platformType: "ANY_PLATFORM" },
+        { threatType: "SOCIAL_ENGINEERING", platformType: "ANY_PLATFORM" },
       ],
       threatTypes: ["MALWARE", "SOCIAL_ENGINEERING"],
       platformTypes: ["ANY_PLATFORM", "ANY_PLATFORM"],
@@ -94,6 +88,7 @@ const mockHighRisk: ThreatResult = {
  */
 const mockMediumRisk: ThreatResult = {
   ip: "",
+  iocType: "ipv4",
   verdict: "MALICIOUS",
   riskScore: 58,
   data: {
@@ -136,10 +131,7 @@ const mockMediumRisk: ThreatResult = {
       safe: false,
       checkedUrl: "https://suspicious-proxy.net",
       matches: [
-        {
-          threatType: "UNWANTED_SOFTWARE",
-          platformType: "ANY_PLATFORM",
-        },
+        { threatType: "UNWANTED_SOFTWARE", platformType: "ANY_PLATFORM" },
       ],
       threatTypes: ["UNWANTED_SOFTWARE"],
       platformTypes: ["ANY_PLATFORM"],
@@ -167,6 +159,7 @@ const mockMediumRisk: ThreatResult = {
  */
 const mockLowRisk: ThreatResult = {
   ip: "",
+  iocType: "ipv4",
   verdict: "SAFE",
   riskScore: 28,
   data: {
@@ -234,6 +227,7 @@ const mockLowRisk: ThreatResult = {
  */
 const mockClean: ThreatResult = {
   ip: "",
+  iocType: "ipv4",
   verdict: "SAFE",
   riskScore: 8,
   data: {
@@ -295,107 +289,167 @@ const mockClean: ThreatResult = {
   systemErrors: [],
 };
 
+// ---------------------------------------------------------------------------
+// Hash IOC Mock Entries
+// ---------------------------------------------------------------------------
+
 /**
- * Simple hash function to get consistent index from IP/domain
+ * Mock Hash 1: MALICIOUS - Known ransomware sample (91/100)
+ * Represents a heavily-detected malware binary.
+ * EICAR test file hash: 44d88612fea8a8f36de82e1278abb02f (MD5)
  */
+const mockHashMalicious: ThreatResult = {
+  ip: "",
+  iocType: "md5",
+  verdict: "MALICIOUS",
+  riskScore: 91,
+  hashData: {
+    fileName: "payload_x64.exe",
+    meaningfulName: "WannaCry Ransomware",
+    fileType: "Win32 EXE",
+    fileSize: 3723264,
+    detectionStats: {
+      malicious: 68,
+      suspicious: 4,
+      undetected: 3,
+      harmless: 0,
+    },
+    totalEngines: 75,
+    maliciousCount: 68,
+    suspiciousCount: 4,
+    popularThreatClassification: "Ransom.WannaCry",
+  },
+  data: {
+    virusTotal: null,
+    shodan: null,
+    safeBrowsing: null,
+    abuseIPDB: null,
+  },
+  systemErrors: [],
+};
+
+/**
+ * Mock Hash 2: SUSPICIOUS - Packed/obfuscated binary, partial detections (52/100)
+ * Represents a borderline file that some engines flag but others miss.
+ */
+const mockHashSuspicious: ThreatResult = {
+  ip: "",
+  iocType: "sha256",
+  verdict: "MALICIOUS",
+  riskScore: 52,
+  hashData: {
+    fileName: "installer_setup.exe",
+    meaningfulName: "Suspicious Packer",
+    fileType: "Win32 EXE",
+    fileSize: 512000,
+    detectionStats: {
+      malicious: 8,
+      suspicious: 14,
+      undetected: 48,
+      harmless: 0,
+    },
+    totalEngines: 70,
+    maliciousCount: 8,
+    suspiciousCount: 14,
+    popularThreatClassification: "Trojan.GenericKD",
+  },
+  data: {
+    virusTotal: null,
+    shodan: null,
+    safeBrowsing: null,
+    abuseIPDB: null,
+  },
+  systemErrors: [],
+};
+
+/**
+ * Mock Hash 3: CLEAN - Verified benign binary (3/100)
+ * Represents a known-good file with near-universal clean verdict.
+ * EICAR test file SHA1: 3395856ce81f2b7382dee72602f798b642f14d8
+ */
+const mockHashClean: ThreatResult = {
+  ip: "",
+  iocType: "sha1",
+  verdict: "SAFE",
+  riskScore: 3,
+  hashData: {
+    fileName: "putty.exe",
+    meaningfulName: "PuTTY SSH Client",
+    fileType: "Win32 EXE",
+    fileSize: 1647616,
+    detectionStats: {
+      malicious: 1,
+      suspicious: 1,
+      undetected: 4,
+      harmless: 65,
+    },
+    totalEngines: 71,
+    maliciousCount: 1,
+    suspiciousCount: 1,
+    popularThreatClassification: null,
+  },
+  data: {
+    virusTotal: null,
+    shodan: null,
+    safeBrowsing: null,
+    abuseIPDB: null,
+  },
+  systemErrors: [],
+};
+
+// ---------------------------------------------------------------------------
+// Helper utilities
+// ---------------------------------------------------------------------------
+
 function hashString(str: string): number {
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     const char = str.charCodeAt(i);
     hash = ((hash << 5) - hash) + char;
-    hash = hash & hash; // Convert to 32bit integer
+    hash = hash & hash;
   }
   return Math.abs(hash);
 }
 
-/**
- * AbuseIPDB Mock Data Scenarios
- * 5 different scenarios for varied testing based on IP hash
- */
+// ---------------------------------------------------------------------------
+// AbuseIPDB scenarios (network IOC only)
+// ---------------------------------------------------------------------------
 
-// 1. Very High Risk - Malicious Tor Exit Node / Botnet C&C
 const abuseIPDBVeryHighRisk = {
-  isPublic: true,
-  ipVersion: 4,
-  isWhitelisted: false,
-  abuseConfidenceScore: 95,
-  countryCode: "RU",
-  countryName: "Russia",
-  usageType: "hosting",
-  isp: "DarkNet Provider LLC",
-  domain: null,
-  numDistinctUsers: 85,
-  totalReports: 234,
-  lastReportedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(), // 2 days ago
+  isPublic: true, ipVersion: 4, isWhitelisted: false,
+  abuseConfidenceScore: 95, countryCode: "RU", countryName: "Russia",
+  usageType: "hosting", isp: "DarkNet Provider LLC", domain: null,
+  numDistinctUsers: 85, totalReports: 234,
+  lastReportedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
 };
-
-// 2. High Risk - Known Malicious IP / Phishing Host
 const abuseIPDBHighRisk = {
-  isPublic: true,
-  ipVersion: 4,
-  isWhitelisted: false,
-  abuseConfidenceScore: 78,
-  countryCode: "CN",
-  countryName: "China",
-  usageType: "hosting",
-  isp: "Tencent Cloud Computing",
-  domain: null,
-  numDistinctUsers: 52,
-  totalReports: 127,
-  lastReportedAt: new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString(), // 5 days ago
+  isPublic: true, ipVersion: 4, isWhitelisted: false,
+  abuseConfidenceScore: 78, countryCode: "CN", countryName: "China",
+  usageType: "hosting", isp: "Tencent Cloud Computing", domain: null,
+  numDistinctUsers: 52, totalReports: 127,
+  lastReportedAt: new Date(Date.now() - 5 * 86400000).toISOString(),
 };
-
-// 3. Medium Risk - Suspicious Activity / Proxy Server
 const abuseIPDBMediumRisk = {
-  isPublic: true,
-  ipVersion: 4,
-  isWhitelisted: false,
-  abuseConfidenceScore: 42,
-  countryCode: "NL",
-  countryName: "Netherlands",
-  usageType: "hosting",
-  isp: "DigitalOcean LLC",
-  domain: null,
-  numDistinctUsers: 18,
-  totalReports: 48,
-  lastReportedAt: new Date(Date.now() - 12 * 24 * 60 * 60 * 1000).toISOString(), // 12 days ago
+  isPublic: true, ipVersion: 4, isWhitelisted: false,
+  abuseConfidenceScore: 42, countryCode: "NL", countryName: "Netherlands",
+  usageType: "hosting", isp: "DigitalOcean LLC", domain: null,
+  numDistinctUsers: 18, totalReports: 48,
+  lastReportedAt: new Date(Date.now() - 12 * 86400000).toISOString(),
 };
-
-// 4. Low Risk - Minor Concerns / Unusual Activity
 const abuseIPDBLowRisk = {
-  isPublic: true,
-  ipVersion: 4,
-  isWhitelisted: false,
-  abuseConfidenceScore: 12,
-  countryCode: "US",
-  countryName: "United States",
-  usageType: "hosting",
-  isp: "Amazon Web Services",
-  domain: null,
-  numDistinctUsers: 3,
-  totalReports: 6,
-  lastReportedAt: new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString(), // 45 days ago
+  isPublic: true, ipVersion: 4, isWhitelisted: false,
+  abuseConfidenceScore: 12, countryCode: "US", countryName: "United States",
+  usageType: "hosting", isp: "Amazon Web Services", domain: null,
+  numDistinctUsers: 3, totalReports: 6,
+  lastReportedAt: new Date(Date.now() - 45 * 86400000).toISOString(),
 };
-
-// 5. Clean - Whitelisted / Safe IP
 const abuseIPDBClean = {
-  isPublic: true,
-  ipVersion: 4,
-  isWhitelisted: true,
-  abuseConfidenceScore: 0,
-  countryCode: "US",
-  countryName: "United States",
-  usageType: "hosting",
-  isp: "Google LLC",
-  domain: "google.com",
-  numDistinctUsers: 0,
-  totalReports: 0,
-  lastReportedAt: null,
+  isPublic: true, ipVersion: 4, isWhitelisted: true,
+  abuseConfidenceScore: 0, countryCode: "US", countryName: "United States",
+  usageType: "hosting", isp: "Google LLC", domain: "google.com",
+  numDistinctUsers: 0, totalReports: 0, lastReportedAt: null,
 };
 
-/**
- * All AbuseIPDB mock data entries (5 scenarios)
- */
 const abuseIPDBMockEntries = [
   abuseIPDBVeryHighRisk,
   abuseIPDBHighRisk,
@@ -404,80 +458,73 @@ const abuseIPDBMockEntries = [
   abuseIPDBClean,
 ];
 
-/**
- * Get AbuseIPDB mock data based on query hash
- * Returns one of 5 scenarios consistently based on IP/domain
- */
 function getAbuseIPDBMockData(query: string): any {
-  const hash = hashString(query);
-  const index = hash % abuseIPDBMockEntries.length;
+  const index = hashString(query) % abuseIPDBMockEntries.length;
   const selected = abuseIPDBMockEntries[index];
-  
   const isIP = /^(\d{1,3}\.){3}\d{1,3}$/.test(query);
-  
+
   if (isIP) {
-    return {
-      ...selected,
-      ipAddress: query,
-    };
-  } else {
-    // For domains, simulate resolved IP and add domain info
-    const cleanDomain = query.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    // Generate a consistent fake IP based on domain hash
-    const domainHash = hashString(cleanDomain);
-    const fakeIP = `192.168.${(domainHash % 254) + 1}.${((domainHash * 7) % 254) + 1}`;
-    
-    return {
-      ...selected,
-      ipAddress: fakeIP,
-      originalDomain: cleanDomain,
-      resolvedIP: fakeIP,
-    };
+    return { ...selected, ipAddress: query };
   }
+
+  const cleanDomain = query.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const domainHash = hashString(cleanDomain);
+  const fakeIP = `192.168.${(domainHash % 254) + 1}.${((domainHash * 7) % 254) + 1}`;
+  return { ...selected, ipAddress: fakeIP, originalDomain: cleanDomain, resolvedIP: fakeIP };
 }
 
-/**
- * All mock data entries
- */
-const mockDataEntries: ThreatResult[] = [
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+const networkMockEntries: ThreatResult[] = [
   mockHighRisk,
   mockMediumRisk,
   mockLowRisk,
   mockClean,
 ];
 
+const hashMockEntries: ThreatResult[] = [
+  mockHashMalicious,
+  mockHashSuspicious,
+  mockHashClean,
+];
+
 /**
- * Get mock data based on query string
- * Same query always returns same mock data for consistency
+ * Return mock data for the given query, correctly routing hash vs network IOCs.
+ * Hash queries always get hash-specific mock data with realistic file metadata.
  */
-export function getMockDataForQuery(query: string): ThreatResult {
-  const hash = hashString(query);
-  const index = hash % mockDataEntries.length;
-  const selectedMock = mockDataEntries[index];
-  
-  // Update URLs in Safe Browsing mock data to match the query
-  let safeBrowsingData = selectedMock.data.safeBrowsing;
+export function getMockDataForQuery(query: string, iocType: IOCType): ThreatResult {
+  const isHash = iocType === "md5" || iocType === "sha1" || iocType === "sha256";
+
+  if (isHash) {
+    const index = hashString(query) % hashMockEntries.length;
+    const selected = hashMockEntries[index];
+    return { ...selected, ip: query, iocType };
+  }
+
+  const index = hashString(query) % networkMockEntries.length;
+  const selected = networkMockEntries[index];
+
+  let safeBrowsingData = selected.data.safeBrowsing;
   if (safeBrowsingData) {
     safeBrowsingData = {
       ...safeBrowsingData,
-      checkedUrl: query.includes("http://") || query.includes("https://") 
-        ? query 
+      checkedUrl: query.includes("http://") || query.includes("https://")
+        ? query
         : `https://${query}`,
     };
   }
 
-  // Get AbuseIPDB mock data (one of 5 scenarios based on query hash)
   const abuseIPDBData = getAbuseIPDBMockData(query);
 
   return {
-    ...selectedMock,
+    ...selected,
     ip: query,
+    iocType,
     data: {
-      ...selectedMock.data,
-      shodan: selectedMock.data.shodan ? {
-        ...selectedMock.data.shodan,
-        ip: query,
-      } : null,
+      ...selected.data,
+      shodan: selected.data.shodan ? { ...selected.data.shodan, ip: query } : null,
       safeBrowsing: safeBrowsingData,
       abuseIPDB: abuseIPDBData,
     },
