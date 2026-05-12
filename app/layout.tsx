@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "@fontsource/rajdhani/400.css";
 import "@fontsource/rajdhani/500.css";
 import "@fontsource/rajdhani/600.css";
@@ -14,13 +14,6 @@ export const metadata: Metadata = {
   title: "Sentinel - Blue Team Threat Intelligence Dashboard",
   description: "Single-Pane-of-Glass dashboard for Cybersecurity Analysts",
   manifest: "/manifest.json",
-  themeColor: "#00F0FF",
-  viewport: {
-    width: "device-width",
-    initialScale: 1,
-    maximumScale: 5,
-    userScalable: true,
-  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
@@ -36,6 +29,14 @@ export const metadata: Metadata = {
       { url: "/icons/icon-192x192.png", sizes: "192x192", type: "image/png" },
     ],
   },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#00F0FF",
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  userScalable: true,
 };
 
 export default function RootLayout({
@@ -68,4 +69,3 @@ export default function RootLayout({
     </html>
   );
 }
-
