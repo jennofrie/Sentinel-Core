@@ -1,0 +1,33 @@
+# Sentinel-Core configuration: ~/.sentinel-core/config.toml (mode 0600).
+# Prefer `sentinel-core config set <source>` (reads the key from stdin) or
+# environment variables over typing keys into this file.
+
+[api_keys]
+# virustotal = ""      # VIRUSTOTAL_API_KEY   free, non-commercial
+# abuseipdb = ""       # ABUSEIPDB_API_KEY    free tier
+# safebrowsing = ""    # GOOGLE_SAFEBROWSING_API_KEY
+# abusech = ""         # ABUSECH_AUTH_KEY     URLhaus + ThreatFox + MalwareBazaar
+# shodan = ""          # optional: full host API when InternetDB has no data
+# greynoise = ""       # optional: larger community quota
+# otx = ""             # optional
+
+[settings]
+timeout_secs = 20
+max_retries = 2              # only network errors, 429 and 5xx are retried
+abuseipdb_max_age_days = 90
+concurrency = 4              # indicators scanned in parallel
+cache = true
+
+[scoring]
+malicious = 70
+suspicious = 40
+
+[scoring.weights]            # 0.0-2.0, default 1.0
+# otx = 0.8
+# greynoise = 1.2
+
+[rate_limits]                # requests per minute; raise for paid plans
+# virustotal = 4
+# abuseipdb = 30
+
+# disabled_sources = ["greynoise"]
