@@ -1,318 +1,278 @@
-//! Scan orchestrator.
-//!
-//! Coordinates concurrent queries to all intelligence sources,
-//! aggregates results, and computes the unified threat score.
+//! Scan orchestration: resolve, fan out to sources, cache, and assess.
 
-use anyhow::Result;
-use reqwest::Client;
-use std::time::Duration;
-use tokio::time::sleep;
+use std::collections::BTreeMap;
+use std::net::IpAddr;
 
-use crate::adapters::{abuseipdb, safebrowsing, shodan, virustotal};
-use crate::config::Config;
-use crate::models::*;
+use futures::stream::{self, StreamExt};
+use serde::{Deserialize, Serialize};
 
-/// Run a full threat intelligence scan against all configured sources.
-///
-/// Sources are queried concurrently. Partial failures are captured in
-/// `ThreatResult::errors` and do not prevent results from other sources
-/// from being returned.
-pub async fn scan(config: &Config, target: &str) -> Result<ThreatResult> {
-    let target = target.trim().to_string();
-    let target_type = classify_target(&target);
-    let timeout = Duration::from_secs(config.settings.timeout_secs);
-    let max_retries = config.settings.max_retries;
+use crate::feeds;
+use crate::http::SourceError;
+use crate::scoring::{Assessment, Contribution, Finding, Verdict};
+use crate::sources::{registry, Answer, Ctx, Query, Source};
+use crate::target::{non_routable_reason, Target, TargetKind};
 
-    let client = Client::builder()
-        .timeout(timeout)
-        .user_agent("sentinel-core/2.0.0")
-        .build()?;
-
-    let mut errors: Vec<String> = Vec::new();
-
-    // Launch all queries concurrently
-    let vt_key = config.get_key("virustotal");
-    let shodan_key = config.get_key("shodan");
-    let abuse_key = config.get_key("abuseipdb");
-    let sb_key = config.get_key("safebrowsing");
-
-    let vt_fut = async {
-        match &vt_key {
-            Some(key) => {
-                let result = match target_type {
-                    TargetType::Ip => {
-                        retry(max_retries, || {
-                            virustotal::fetch_virustotal_ip(&client, &target, key, timeout)
-                        })
-                        .await
-                    }
-                    TargetType::Domain => {
-                        retry(max_retries, || {
-                            virustotal::fetch_virustotal_domain(&client, &target, key, timeout)
-                        })
-                        .await
-                    }
-                };
-                Some(result)
-            }
-            None => None,
-        }
-    };
-
-    let shodan_fut = async {
-        match target_type {
-            TargetType::Ip => {
-                let result = retry(max_retries, || {
-                    shodan::fetch_shodan_data(
-                        &client,
-                        &target,
-                        shodan_key.as_deref(),
-                        timeout,
-                    )
-                })
-                .await;
-                Some(result)
-            }
-            TargetType::Domain => None, // Shodan only works with IPs
-        }
-    };
-
-    let sb_fut = async {
-        match (&target_type, &sb_key) {
-            (TargetType::Domain, Some(key)) => {
-                let result = retry(max_retries, || {
-                    safebrowsing::fetch_safebrowsing_data(&client, &target, key, timeout)
-                })
-                .await;
-                Some(result)
-            }
-            _ => None, // Safe Browsing only works with domains
-        }
-    };
-
-    let abuse_fut = async {
-        match &abuse_key {
-            Some(key) => {
-                let result = retry(max_retries, || {
-                    abuseipdb::fetch_abuseipdb_data(
-                        &client,
-                        &target,
-                        key,
-                        timeout,
-                        config.settings.abuseipdb_max_age_days,
-                    )
-                })
-                .await;
-                Some(result)
-            }
-            None => None,
-        }
-    };
-
-    // Execute all concurrently
-    let (vt_result, shodan_result, sb_result, abuse_result) =
-        tokio::join!(vt_fut, shodan_fut, sb_fut, abuse_fut);
-
-    // Process results, collecting errors for failed sources
-    let vt_data = match vt_result {
-        Some(Ok(data)) => Some(data),
-        Some(Err(e)) => {
-            errors.push(format!("VirusTotal: {}", e));
-            None
-        }
-        None => {
-            if vt_key.is_none() {
-                errors.push("VirusTotal: API key not configured".to_string());
-            }
-            None
-        }
-    };
-
-    let shodan_data = match shodan_result {
-        Some(Ok(data)) => Some(data),
-        Some(Err(e)) => {
-            errors.push(format!("Shodan: {}", e));
-            None
-        }
-        None => None, // Not applicable for domains
-    };
-
-    let sb_data = match sb_result {
-        Some(Ok(data)) => Some(data),
-        Some(Err(e)) => {
-            errors.push(format!("Safe Browsing: {}", e));
-            None
-        }
-        None => {
-            if target_type == TargetType::Domain && sb_key.is_none() {
-                errors.push("Safe Browsing: API key not configured".to_string());
-            }
-            None
-        }
-    };
-
-    let abuse_data = match abuse_result {
-        Some(Ok(data)) => Some(data),
-        Some(Err(e)) => {
-            errors.push(format!("AbuseIPDB: {}", e));
-            None
-        }
-        None => {
-            if abuse_key.is_none() {
-                errors.push("AbuseIPDB: API key not configured".to_string());
-            }
-            None
-        }
-    };
-
-    // Calculate composite risk score
-    let risk_score = calculate_risk_score(&vt_data, &shodan_data, &sb_data, &abuse_data);
-    let verdict = if risk_score >= 50 {
-        ThreatVerdict::Malicious
-    } else {
-        ThreatVerdict::Safe
-    };
-
-    Ok(ThreatResult {
-        target,
-        target_type,
-        verdict,
-        risk_score,
-        sources: SourceData {
-            virustotal: vt_data,
-            shodan: shodan_data,
-            safebrowsing: sb_data,
-            abuseipdb: abuse_data,
-        },
-        errors,
-    })
+/// Which sources to use.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    /// Only these source IDs (empty = all enabled).
+    pub only: Vec<String>,
+    /// Skip these source IDs.
+    pub skip: Vec<String>,
+    /// Local blocklists only: no network lookups.
+    pub offline: bool,
 }
 
-/// Classify a query string as IP or domain.
-fn classify_target(target: &str) -> TargetType {
-    let parts: Vec<&str> = target.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok()) {
-        TargetType::Ip
-    } else {
-        TargetType::Domain
+impl Selection {
+    fn wants(&self, id: &str, disabled: &[String]) -> bool {
+        if self.offline && id != feeds::ID {
+            return false;
+        }
+        if !self.only.is_empty() {
+            return self.only.iter().any(|s| s == id);
+        }
+        !self.skip.iter().any(|s| s == id) && !disabled.iter().any(|s| s == id)
     }
 }
 
-/// Retry an async operation with exponential backoff.
-async fn retry<F, Fut, T>(max_retries: u32, f: F) -> Result<T>
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-{
-    let mut last_err = None;
+/// Coverage: how many sources answered out of those queried.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Coverage {
+    pub answered: usize,
+    pub queried: usize,
+}
 
-    for attempt in 0..=max_retries {
-        match f().await {
-            Ok(val) => return Ok(val),
+/// The result for one indicator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub target: String,
+    pub target_type: TargetKind,
+    pub verdict: Verdict,
+    pub risk_score: u32,
+    pub summary: String,
+    pub coverage: Coverage,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub resolved_ips: Vec<IpAddr>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub notes: Vec<String>,
+    pub findings: Vec<Finding>,
+    /// Normalised data per source.
+    pub sources: BTreeMap<String, serde_json::Value>,
+    /// Sources that failed: "source: message".
+    pub errors: Vec<String>,
+    /// Sources skipped for lack of an API key.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub not_configured: Vec<String>,
+    /// Per-finding contributions (with --explain).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub explain: Option<Vec<Contribution>>,
+    pub scanned_at: String,
+}
+
+impl Report {
+    pub fn defang(&mut self) {
+        self.target = crate::target::defang(&self.target);
+    }
+}
+
+/// Resolve a domain to its public addresses (system resolver).
+async fn resolve(host: &str) -> Vec<IpAddr> {
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::lookup_host((host, 0)),
+    )
+    .await
+    {
+        Ok(Ok(addrs)) => {
+            let mut ips: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            ips.sort_by_key(|ip| (ip.is_ipv6(), *ip));
+            ips.dedup();
+            ips
+        }
+        _ => vec![],
+    }
+}
+
+/// Run one source with caching.
+async fn run_source(ctx: &Ctx, src: &Source, q: &Query) -> Result<Answer, SourceError> {
+    let key = src.cache_key(q);
+    if let Some(v) = ctx.cache.get(src.id, &key) {
+        if let Ok(a) = serde_json::from_value::<Answer>(v) {
+            return Ok(a);
+        }
+    }
+    if src.key_required && src.key.is_some_and(|k| ctx.config.get_key(k).is_none()) {
+        return Err(SourceError::NoKey);
+    }
+    let a = (src.query)(ctx, q).await?;
+    if let Ok(v) = serde_json::to_value(&a) {
+        ctx.cache.put(src.id, &key, &v);
+    }
+    Ok(a)
+}
+
+/// Scan one target.
+pub async fn scan(ctx: &Ctx, target: &Target, sel: &Selection, explain: bool) -> Report {
+    let mut notes = Vec::new();
+    let mut resolved = Vec::new();
+
+    if let Some(ip) = target.ip() {
+        if let Some(reason) = non_routable_reason(&ip) {
+            notes.push(format!(
+                "{ip} is {reason}; public intelligence sources have no data for it"
+            ));
+            return finish(
+                ctx,
+                target,
+                vec![],
+                BTreeMap::new(),
+                vec![],
+                vec![],
+                notes,
+                resolved,
+                Coverage::default(),
+                explain,
+            );
+        }
+    }
+    if let (Some(host), None) = (target.domain(), target.ip()) {
+        if !sel.offline {
+            resolved = resolve(&host).await;
+            resolved.retain(|ip| non_routable_reason(ip).is_none());
+            if resolved.is_empty() {
+                notes.push(format!(
+                    "{host} did not resolve to a public address; IP-based sources skipped"
+                ));
+            }
+        }
+    }
+    let q = Query {
+        target: target.clone(),
+        ip: resolved.first().copied(),
+    };
+
+    let disabled = &ctx.config.disabled_sources;
+    let sources: Vec<Source> = registry()
+        .into_iter()
+        .filter(|s| sel.wants(s.id, disabled) && s.applies(&q))
+        .collect();
+
+    let mut findings = Vec::new();
+    let mut data = BTreeMap::new();
+    let mut errors = Vec::new();
+    let mut not_configured = Vec::new();
+    let mut coverage = Coverage::default();
+
+    let results = futures::future::join_all(sources.iter().map(|s| run_source(ctx, s, &q))).await;
+    for (src, res) in sources.iter().zip(results) {
+        match res {
+            Ok(a) => {
+                coverage.queried += 1;
+                coverage.answered += 1;
+                findings.extend(a.findings);
+                data.insert(src.id.to_string(), a.data);
+            }
+            Err(e) if e.is_not_configured() => not_configured.push(src.id.to_string()),
             Err(e) => {
-                last_err = Some(e);
-                if attempt < max_retries {
-                    // Exponential backoff: 1s, 2s, 4s, ...
-                    let delay = Duration::from_secs(1 << attempt);
-                    sleep(delay).await;
+                coverage.queried += 1;
+                errors.push(format!("{}: {e}", src.name));
+            }
+        }
+    }
+
+    // Offline blocklists.
+    if sel.wants(feeds::ID, disabled) {
+        match &ctx.feeds {
+            Some(f) => {
+                let a = f.check(target, q.ip);
+                coverage.queried += 1;
+                coverage.answered += 1;
+                findings.extend(a.findings);
+                data.insert(feeds::ID.to_string(), a.data);
+                if let Some(oldest) = f.oldest() {
+                    let days = jiff::Timestamp::now().duration_since(oldest).as_secs() / 86_400;
+                    if days >= 7 {
+                        notes.push(format!(
+                            "blocklists are {days} days old; run `sentinel-core update`"
+                        ));
+                    }
                 }
             }
+            None if sel.offline => {
+                notes.push("no blocklists downloaded; run `sentinel-core update`".into())
+            }
+            None => {}
         }
     }
 
-    Err(last_err.unwrap())
+    finish(
+        ctx,
+        target,
+        findings,
+        data,
+        errors,
+        not_configured,
+        notes,
+        resolved,
+        coverage,
+        explain,
+    )
 }
 
-/// Calculate a composite risk score (0-100) from all available sources.
-///
-/// Uses a weighted formula: 70% max score + 30% average, matching the
-/// original TypeScript implementation.
-fn calculate_risk_score(
-    vt: &Option<VirusTotalData>,
-    shodan: &Option<ShodanData>,
-    sb: &Option<SafeBrowsingData>,
-    abuse: &Option<AbuseIpdbData>,
-) -> u32 {
-    let mut scores: Vec<f64> = Vec::new();
-
-    // --- VirusTotal ---
-    if let Some(vt_data) = vt {
-        if let Some(ref stats) = vt_data.stats {
-            let total = stats.total() as f64;
-            if total > 0.0 {
-                let mal = stats.malicious as f64;
-                let sus = stats.suspicious as f64;
-                let vt_score = ((mal * 2.0 + sus) / total * 100.0).round();
-                scores.push(vt_score.min(100.0));
-            }
-        }
-        if let Some(reputation) = vt_data.reputation {
-            if reputation != 0 {
-                let rep_score = (100.0 - reputation as f64).max(0.0).min(100.0);
-                scores.push(rep_score);
-            }
-        }
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    ctx: &Ctx,
+    target: &Target,
+    findings: Vec<Finding>,
+    sources: BTreeMap<String, serde_json::Value>,
+    errors: Vec<String>,
+    not_configured: Vec<String>,
+    notes: Vec<String>,
+    resolved_ips: Vec<IpAddr>,
+    coverage: Coverage,
+    explain: bool,
+) -> Report {
+    let Assessment {
+        verdict,
+        risk_score,
+        contributions,
+        summary,
+    } = ctx.config.scoring.assess(&findings);
+    let summary = if verdict == Verdict::Unknown && !notes.is_empty() {
+        notes[0].clone()
+    } else {
+        summary
+    };
+    Report {
+        target: target.to_string(),
+        target_type: target.kind(),
+        verdict,
+        risk_score,
+        summary,
+        coverage,
+        resolved_ips,
+        notes,
+        findings,
+        sources,
+        errors,
+        not_configured,
+        explain: explain.then_some(contributions),
+        scanned_at: jiff::Timestamp::now()
+            .round(jiff::Unit::Second)
+            .unwrap_or_else(|_| jiff::Timestamp::now())
+            .to_string(),
     }
+}
 
-    // --- Shodan ---
-    if let Some(shodan_data) = shodan {
-        if let Some(ref vulns) = shodan_data.vulns {
-            if !vulns.is_empty() {
-                let vuln_score = (vulns.len() as f64 * 15.0).min(100.0);
-                scores.push(vuln_score);
-            }
-        }
-    }
-
-    // --- Safe Browsing ---
-    if let Some(sb_data) = sb {
-        if !sb_data.safe && !sb_data.threat_types.is_empty() {
-            let mut sb_score: f64 = 0.0;
-            for threat_type in &sb_data.threat_types {
-                let type_score = match threat_type.as_str() {
-                    "MALWARE" => 90.0,
-                    "SOCIAL_ENGINEERING" => 85.0,
-                    "UNWANTED_SOFTWARE" => 60.0,
-                    "POTENTIALLY_HARMFUL_APPLICATION" => 50.0,
-                    _ => 40.0,
-                };
-                sb_score = sb_score.max(type_score);
-            }
-            if sb_score > 0.0 {
-                scores.push(sb_score);
-            }
-        }
-    }
-
-    // --- AbuseIPDB ---
-    if let Some(abuse_data) = abuse {
-        if abuse_data.is_whitelisted {
-            scores.push(0.0);
-        } else if abuse_data.abuse_confidence_score > 0 {
-            let confidence = abuse_data.abuse_confidence_score as f64;
-            scores.push(confidence);
-
-            if abuse_data.num_distinct_users > 10 {
-                scores.push((confidence + 10.0).min(100.0));
-            }
-        }
-
-        // Hosting providers carry slightly higher risk
-        if let Some(ref usage) = abuse_data.usage_type {
-            if usage.contains("hosting") || usage.contains("vpn") {
-                let confidence = abuse_data.abuse_confidence_score as f64;
-                scores.push((confidence + 5.0).min(100.0));
-            }
-        }
-    }
-
-    if scores.is_empty() {
-        return 0;
-    }
-
-    // Weighted: 70% max + 30% average
-    let max_score = scores.iter().cloned().fold(f64::MIN, f64::max);
-    let avg_score: f64 = scores.iter().sum::<f64>() / scores.len() as f64;
-
-    (max_score * 0.7 + avg_score * 0.3).round() as u32
+/// Scan many targets with bounded concurrency, yielding reports in input order.
+pub fn scan_many<'a>(
+    ctx: &'a Ctx,
+    targets: Vec<Target>,
+    sel: &'a Selection,
+    explain: bool,
+    concurrency: usize,
+) -> impl futures::Stream<Item = Report> + 'a {
+    stream::iter(targets)
+        .map(move |t| async move { scan(ctx, &t, sel, explain).await })
+        .buffered(concurrency.max(1))
 }

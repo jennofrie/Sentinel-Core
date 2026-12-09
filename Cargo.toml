@@ -1,44 +1,43 @@
 [package]
 name = "sentinel-core"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
-authors = ["Jennofrie Daguil"]
-description = "Multi-source threat intelligence scanner CLI"
+rust-version = "1.88"
+authors = ["JD Digital Systems"]
+description = "Threat intelligence CLI: IPs, domains, URLs and file hashes against free and keyed sources plus offline blocklists"
 license = "MIT"
-repository = "https://github.com/JennofrieDaguil/Sentinel-Core"
-keywords = ["threat-intelligence", "security", "shodan", "virustotal", "abuseipdb"]
+repository = "https://github.com/jennofrie/Sentinel-Core"
+readme = "README.md"
+keywords = ["threat-intelligence", "security", "ioc", "blue-team", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-
-# HTTP client
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
-
-# CLI framework
+anyhow = "1"
+base64 = "0.22"
+jiff = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-
-# Serialization
+colored = "2"
+comfy-table = "7"
+dirs = "6"
+futures = "0.3"
+ipnet = "2"
+md-5 = "0.10"
+regex = "1"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# Config file
-toml = "0.8"
-
-# DNS resolution
-trust-dns-resolver = "0.23"
-
-# Terminal output
-comfy-table = "7"
-colored = "2"
-
-# Error handling
-anyhow = "1"
+sha1 = "0.10"
+sha2 = "0.10"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "io-std", "io-util"] }
+toml = "0.8"
+url = "2"
 
-# Directories
-dirs = "6"
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+wiremock = "0.6"
 
 [[bin]]
 name = "sentinel-core"
@@ -47,3 +46,7 @@ path = "src/main.rs"
 [lib]
 name = "sentinel_core"
 path = "src/lib.rs"
+
+[profile.release]
+lto = "thin"
+strip = true
