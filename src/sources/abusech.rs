@@ -61,9 +61,7 @@ pub fn interpret_urlhaus(endpoint: &str, body: &serde_json::Value) -> Answer {
             json!({"query_status": status}),
         );
     }
-    let finding;
-    let data;
-    match endpoint {
+    let (finding, data) = match endpoint {
         "host" => {
             let urls = body
                 .get("urls")
@@ -79,7 +77,7 @@ pub fn interpret_urlhaus(endpoint: &str, body: &serde_json::Value) -> Answer {
             tags.sort();
             tags.dedup();
             tags.truncate(10);
-            finding = if online > 0 {
+            let finding = if online > 0 {
                 Finding::new(
                     ID,
                     Level::Malicious,
@@ -96,14 +94,17 @@ pub fn interpret_urlhaus(endpoint: &str, body: &serde_json::Value) -> Answer {
                 )
                 .with_tags(tags.clone())
             };
-            data = json!({"query_status": status, "url_count": count, "online": online, "tags": tags,
-                "blacklists": body.get("blacklists"), "firstseen": s(body, "/firstseen")});
+            (
+                finding,
+                json!({"query_status": status, "url_count": count, "online": online, "tags": tags,
+                "blacklists": body.get("blacklists"), "firstseen": s(body, "/firstseen")}),
+            )
         }
         "url" => {
             let url_status = s(body, "/url_status").unwrap_or_default();
             let threat = s(body, "/threat").unwrap_or_else(|| "malware".into());
             let tags = strings(body, "tags");
-            finding = if url_status == "online" {
+            let finding = if url_status == "online" {
                 Finding::new(
                     ID,
                     Level::Malicious,
@@ -120,13 +121,16 @@ pub fn interpret_urlhaus(endpoint: &str, body: &serde_json::Value) -> Answer {
                 )
                 .with_tags(tags.clone())
             };
-            data = json!({"query_status": status, "url_status": url_status, "threat": threat, "tags": tags,
-                "date_added": s(body, "/date_added")});
+            (
+                finding,
+                json!({"query_status": status, "url_status": url_status, "threat": threat, "tags": tags,
+                "date_added": s(body, "/date_added")}),
+            )
         }
         _ => {
             let sig = s(body, "/signature");
             let ftype = s(body, "/file_type");
-            finding = Finding::new(
+            let finding = Finding::new(
                 ID,
                 Level::Malicious,
                 90,
@@ -135,10 +139,13 @@ pub fn interpret_urlhaus(endpoint: &str, body: &serde_json::Value) -> Answer {
                     sig.as_ref().map(|x| format!(" ({x})")).unwrap_or_default()
                 ),
             );
-            data = json!({"query_status": status, "signature": sig, "file_type": ftype,
-                "url_count": body.get("url_count"), "firstseen": s(body, "/firstseen")});
+            (
+                finding,
+                json!({"query_status": status, "signature": sig, "file_type": ftype,
+                "url_count": body.get("url_count"), "firstseen": s(body, "/firstseen")}),
+            )
         }
-    }
+    };
     Answer::new(vec![finding], data)
 }
 
